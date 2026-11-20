@@ -477,7 +477,7 @@ class BlockerAccessibilityService : AccessibilityService() {
                 val rootPkg = rootNode.packageName?.toString().orEmpty()
                 if (rootPkg == this.packageName) return
 
-                if (browserPackages.contains(packageName)) {
+                if (isBrowser(packageName, rootNode)) {
                     // URL check (normal pages)
                     if (scanForBlockedUrls(rootNode, packageName)) return
 
@@ -699,7 +699,8 @@ class BlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun captureBrowserUrl(rootNode: AccessibilityNodeInfo, packageName: String): String? {
-        val config = browserConfigs.firstOrNull { it.packageName == packageName } ?: return null
+        val config = browserConfigs.firstOrNull { it.packageName == packageName }
+            ?: return captureGenericBrowserUrl(rootNode, packageName)
         for (viewId in config.addressBarIds) {
             val nodes = try { rootNode.findAccessibilityNodeInfosByViewId(viewId) } catch (_: Exception) { null }
             if (nodes.isNullOrEmpty()) continue
@@ -715,6 +716,141 @@ class BlockerAccessibilityService : AccessibilityService() {
             }
         }
         return null
+    }
+
+    // ── Any-browser support ───────────────────────────────────────────────
+    // Browsers that aren't in browserConfigs are found from the system's list of
+    // apps that open web links; their address bar is found by heuristics (and the
+    // view id that worked is remembered). Built-in browsers never use this path.
+
+    private var browserCandidatesCache: Set<String> = emptySet()
+    private var browserCandidatesAtMs = 0L
+    private val confirmedBrowsers = mutableSetOf<String>()
+    private val learnedUrlBarIds = mutableMapOf<String, String>()
+    private val browserProbeAtMs = mutableMapOf<String, Long>()
+
+    private val urlBarExcludeTokens = setOf(
+        "tab", "tabs", "card", "suggest", "suggestion", "suggestions", "history",
+        "bookmark", "bookmarks", "download", "downloads", "item", "list", "row",
+        "popup", "dropdown", "icon", "share", "clear", "button", "favicon", "title"
+    )
+
+    private val urlLikeRegex = Regex(
+        "^(https?://|www\\.)?[\\w-]+(\\.[\\w-]+)+(:\\d+)?([/?#]\\S*)?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Packages that can open an https link (cached, refreshed every 10 minutes). */
+    private fun browserCandidates(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (now - browserCandidatesAtMs > 10 * 60_000L) {
+            browserCandidatesAtMs = now
+            browserCandidatesCache = try {
+                val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                packageManager
+                    .queryIntentActivities(probe, android.content.pm.PackageManager.MATCH_ALL)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .filter { it != this.packageName }
+                    .toSet()
+            } catch (_: Exception) {
+                emptySet()
+            }
+        }
+        return browserCandidatesCache
+    }
+
+    /**
+     * True for the built-in browsers, and for any other browser-capable app once
+     * its address bar has actually been seen. Apps without an address bar are
+     * never treated as browsers, so normal content blocking still applies to them.
+     */
+    private fun isBrowser(pkg: String, root: AccessibilityNodeInfo): Boolean {
+        if (pkg in browserPackages || pkg in confirmedBrowsers) return true
+        if (pkg == this.packageName || pkg !in browserCandidates()) return false
+        if (root.packageName?.toString() != pkg) return false
+        val now = System.currentTimeMillis()
+        if (now - (browserProbeAtMs[pkg] ?: 0L) < 3000L) return false
+        browserProbeAtMs[pkg] = now
+        val bar = findGenericUrlBar(root, pkg) ?: return false
+        runCatching { bar.recycle() }
+        confirmedBrowsers.add(pkg)
+        return true
+    }
+
+    private fun idTokens(id: String): List<String> =
+        id.substringAfter('/').lowercase().split('_', '-', '.', ':').filter { it.isNotEmpty() }
+
+    private fun isUrlBarNode(n: AccessibilityNodeInfo): Boolean {
+        val rawId = n.viewIdResourceName ?: return false
+        val tokens = idTokens(rawId)
+        if (tokens.any { it in urlBarExcludeTokens }) return false
+        val hinted = tokens.any {
+            it == "url" || it == "omnibox" || it.startsWith("urlb") || it.startsWith("urlf") ||
+                it.startsWith("address") || it.startsWith("location")
+        }
+        if (!hinted) return false
+        val editLike = n.isEditable ||
+            n.className?.toString()?.contains("EditText") == true ||
+            tokens.contains("toolbar") || tokens.contains("omnibox") || tokens.contains("bar")
+        if (!editLike) return false
+        val text = (n.text?.toString() ?: n.contentDescription?.toString())?.trim().orEmpty()
+        return urlLikeRegex.matches(text)
+    }
+
+    /** Returns the address-bar node (caller must recycle it), or null. */
+    private fun findGenericUrlBar(root: AccessibilityNodeInfo, pkg: String): AccessibilityNodeInfo? {
+        // Fast path: the view id that worked on an earlier scan
+        learnedUrlBarIds[pkg]?.let { id ->
+            val nodes = try { root.findAccessibilityNodeInfosByViewId(id) } catch (_: Exception) { null }
+            if (!nodes.isNullOrEmpty()) {
+                val hit = nodes.first()
+                nodes.drop(1).forEach { runCatching { it.recycle() } }
+                return hit
+            }
+        }
+        // Slow path: bounded walk of the window
+        val budget = intArrayOf(400)
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val hit = walkForUrlBar(child, budget)
+            if (hit == null) {
+                child.recycle()
+                continue
+            }
+            if (hit !== child) child.recycle()
+            hit.viewIdResourceName?.let { learnedUrlBarIds[pkg] = it }
+            return hit
+        }
+        return null
+    }
+
+    private fun walkForUrlBar(node: AccessibilityNodeInfo, budget: IntArray): AccessibilityNodeInfo? {
+        if (budget[0] <= 0) return null
+        budget[0] = budget[0] - 1
+        if (isUrlBarNode(node)) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = walkForUrlBar(child, budget)
+            if (hit == null) {
+                child.recycle()
+                continue
+            }
+            if (hit !== child) child.recycle()
+            return hit
+        }
+        return null
+    }
+
+    private fun captureGenericBrowserUrl(root: AccessibilityNodeInfo, pkg: String): String? {
+        val node = findGenericUrlBar(root, pkg) ?: return null
+        return try {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            (if (text.isNotBlank()) text else desc).ifBlank { null }
+        } finally {
+            runCatching { node.recycle() }
+        }
     }
 
     // Requires the SAME captured url to be seen on a second, later scan
@@ -768,7 +904,7 @@ class BlockerAccessibilityService : AccessibilityService() {
             debugToast("scanForBlockedUrls", "allowlist: $currentUrl")
             tryRedirectBrowserTab(rootNode, packageName)
             performGlobalAction(GLOBAL_ACTION_HOME)
-            performRedirectToGoogle()
+            performRedirectToGoogle(packageName)
             return true
         }
 
@@ -779,12 +915,28 @@ class BlockerAccessibilityService : AccessibilityService() {
         debugToast("scanForBlockedUrls", "schedule: $currentUrl")
         tryRedirectBrowserTab(rootNode, packageName)
         performGlobalAction(GLOBAL_ACTION_HOME)
-        performRedirectToGoogle()
+        performRedirectToGoogle(packageName)
         return true
     }
 
     private fun tryRedirectBrowserTab(rootNode: AccessibilityNodeInfo, packageName: String) {
-        val config = browserConfigs.firstOrNull { it.packageName == packageName } ?: return
+        val config = browserConfigs.firstOrNull { it.packageName == packageName }
+        if (config == null) {
+            // Not a built-in browser: use the heuristically-found address bar
+            val bar = findGenericUrlBar(rootNode, packageName) ?: return
+            try {
+                bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val args = Bundle()
+                args.putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    "https://www.google.com"
+                )
+                bar.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            } finally {
+                runCatching { bar.recycle() }
+            }
+            return
+        }
         for (viewId in config.addressBarIds) {
             val nodes = try { rootNode.findAccessibilityNodeInfosByViewId(viewId) } catch (_: Exception) { null }
             if (nodes.isNullOrEmpty()) continue
@@ -892,13 +1044,17 @@ class BlockerAccessibilityService : AccessibilityService() {
         return split[0].toInt() * 60 + split[1].toInt()
     }
 
-    private fun performRedirectToGoogle() {
+    private fun performRedirectToGoogle(browserPkg: String? = null) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addCategory(Intent.CATEGORY_BROWSABLE)
+                // Same browser that hit the blocked site, so ITS tab leaves the page
+                if (browserPkg != null) setPackage(browserPkg)
             })
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            if (browserPkg != null) performRedirectToGoogle(null)
+        }
     }
 
     /**
@@ -910,7 +1066,11 @@ class BlockerAccessibilityService : AccessibilityService() {
      * of which of the several distinct block mechanisms in this file is
      * actually responsible, next time it happens.
      */
+    // Flip to true if you ever want the 🔍 block diagnostics back.
+    private val showDebugToasts = false
+
     private fun debugToast(source: String, detail: String) {
+        if (!showDebugToasts) return
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         handler.post {
             try {
@@ -939,7 +1099,17 @@ class BlockerAccessibilityService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_HOME)
 
             val isSoft = SoftBlockManager.isSoftBlocked(this, packageName)
+            // Silent block: BACK + HOME above is the whole reaction for normal blocks.
+            // A page still shows for soft-blocked apps (challenge code) and for the
+            // split-screen guard (BlockedAppActivity is non-resizeable, which is what
+            // forces split-screen to close).
+            val showPage = isSoft || reason == "split-screen-guard"
             serviceScope.launch {
+                if (!showPage) {
+                    delay(1000)
+                    currentlyBlockedApps.remove(packageName)
+                    return@launch
+                }
                 delay(50)
                 try {
                     val intent = if (isSoft) {
