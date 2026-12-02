@@ -333,7 +333,8 @@ class MainActivity : AppCompatActivity() {
         val items = arrayOf(
             "Grant All Files Access",
             "Grant Draw Over Other Apps",
-            "Enable Device Admin (Anti-Uninstall)"
+            "Enable Device Admin (Anti-Uninstall)",
+            "Install Guard (Device Owner)"
         )
 
         MaterialAlertDialogBuilder(this)
@@ -343,6 +344,7 @@ class MainActivity : AppCompatActivity() {
                     0 -> grantAllFilesAccess()
                     1 -> grantDrawOverlayPermission()
                     2 -> askForDeviceAdmin()
+                    3 -> startActivity(Intent(this, InstallGuardActivity::class.java))
                 }
             }
             .setNegativeButton("Close", null)

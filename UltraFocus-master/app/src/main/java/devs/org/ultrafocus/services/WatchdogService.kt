@@ -18,6 +18,7 @@ import devs.org.ultrafocus.R
 import devs.org.ultrafocus.activities.DegradedModeActivity
 import devs.org.ultrafocus.activities.MainActivity
 import devs.org.ultrafocus.utils.EscapeManager
+import devs.org.ultrafocus.utils.InstallGuardManager
 
 class WatchdogService : Service() {
 
@@ -73,6 +74,9 @@ class WatchdogService : Service() {
     private fun checkStatus() {
         handler.postDelayed(object : Runnable {
             override fun run() {
+                // Keeps the timed install lock honest even if the alarm is delayed.
+                InstallGuardManager.evaluate(applicationContext)
+
                 val isAccessOn = isAccessibilityEnabled(applicationContext)
 
                 if (isAccessOn) {

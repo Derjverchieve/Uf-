@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Debug builds are TEST builds for the Install Guard:
+         - minute-long timers instead of days
+         - Device Owner can be removed with: adb shell dpm remove-active-admin devs.org.ultrafocus/.services.DeviceAdmin
+         - in-app buttons to disable the guard / release Device Owner any time
+         Install with: adb install -t -r app-debug.apk -->
+    <application
+        android:testOnly="true"
+        tools:ignore="HardcodedDebugMode" />
+</manifest>

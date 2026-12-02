@@ -1,3 +1,12 @@
+import java.util.Properties
+
+// One signing key for EVERY build (debug + release) so any APK can update any other.
+// The keystore and keystore.properties live in the project root and are NOT committed (see .gitignore).
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -8,11 +17,28 @@ android {
     namespace = "devs.org.ultrafocus"
     compileSdk = 35
 
+    signingConfigs {
+        create("ultrafocus") {
+            val storePath = keystoreProps.getProperty("storeFile")
+                ?: throw GradleException(
+                    "keystore.properties is missing. Put ultrafocus.jks and keystore.properties " +
+                        "in the project root (next to settings.gradle.kts). " +
+                        "Do NOT sign with another key or updates will fail to install."
+                )
+            storeFile = rootProject.file(storePath)
+            storePassword = keystoreProps.getProperty("storePassword")
+            keyAlias = keystoreProps.getProperty("keyAlias")
+            keyPassword = keystoreProps.getProperty("keyPassword")
+        }
+    }
+
     defaultConfig {
         applicationId = "devs.org.ultrafocus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        // Minutes since epoch: always goes up, so a newer build can never be refused as a
+        // "downgrade" (INSTALL_FAILED_VERSION_DOWNGRADE), whichever build type made it.
+        versionCode = (System.currentTimeMillis() / 60_000L).toInt()
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -20,6 +46,7 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("ultrafocus")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -28,6 +55,7 @@ android {
             )
         }
         debug {
+            signingConfig = signingConfigs.getByName("ultrafocus")
             isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles(
