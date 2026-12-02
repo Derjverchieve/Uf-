@@ -39,7 +39,7 @@ android {
         // Minutes since epoch: always goes up, so a newer build can never be refused as a
         // "downgrade" (INSTALL_FAILED_VERSION_DOWNGRADE), whichever build type made it.
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
-        versionName = "1.0"
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

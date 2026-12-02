@@ -54,7 +54,7 @@ class InstallGuardActivity : AppCompatActivity() {
             insets
         }
 
-        root.addView(label("Install Guard", 24f, bold = true))
+        root.addView(label("Install Guard v" + packageManager.getPackageInfo(packageName, 0).versionName, 24f, bold = true))
         txtBadge = label("", 13f).also { root.addView(it) }
         txtStatus = label("", 20f, bold = true).also {
             it.setPadding(0, dp(20), 0, dp(4))
