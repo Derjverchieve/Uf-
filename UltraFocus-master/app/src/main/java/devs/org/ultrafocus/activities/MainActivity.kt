@@ -334,7 +334,8 @@ class MainActivity : AppCompatActivity() {
             "Grant All Files Access",
             "Grant Draw Over Other Apps",
             "Enable Device Admin (Anti-Uninstall)",
-            "Install Guard (Device Owner)"
+            "Install Guard (Device Owner)",
+            "Away Mode (Device Owner)"
         )
 
         MaterialAlertDialogBuilder(this)
@@ -345,6 +346,7 @@ class MainActivity : AppCompatActivity() {
                     1 -> grantDrawOverlayPermission()
                     2 -> askForDeviceAdmin()
                     3 -> startActivity(Intent(this, InstallGuardActivity::class.java))
+                    4 -> startActivity(Intent(this, AwayModeActivity::class.java))
                 }
             }
             .setNegativeButton("Close", null)

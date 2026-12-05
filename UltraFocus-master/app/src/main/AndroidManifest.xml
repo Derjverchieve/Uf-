@@ -40,6 +40,10 @@
             android:name=".activities.InstallGuardActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".activities.AwayModeActivity"
+            android:exported="false" />
+
         <activity android:name=".activities.SelectAppActivity" android:exported="false" />
 
         <activity

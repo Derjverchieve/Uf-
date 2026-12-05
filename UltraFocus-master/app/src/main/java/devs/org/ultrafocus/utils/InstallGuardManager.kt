@@ -87,9 +87,6 @@ object InstallGuardManager {
         UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
     )
 
-    // UserManager.DISALLOW_CONFIG_DATE_TIME (API 28). Literal so minSdk 26 lint stays quiet.
-    private const val DISALLOW_CONFIG_DATE_TIME = "no_config_date_time"
-
     // In-memory only: what we last pushed to the system / alarm manager.
     private var lastApplied: Phase? = null
     private var scheduledAt: Long = 0L
@@ -107,6 +104,8 @@ object InstallGuardManager {
     } catch (_: Exception) {
         false
     }
+
+    fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ENABLED, false)
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -257,6 +256,7 @@ object InstallGuardManager {
     @Synchronized
     fun canDisable(ctx: Context): Boolean {
         if (isTestBuild(ctx)) return true
+        if (AwayModeManager.isActive(ctx)) return false
         val phase = evaluate(ctx)
         return phase == Phase.OFF || phase == Phase.WINDOW_OPEN
     }
@@ -276,6 +276,7 @@ object InstallGuardManager {
     @Synchronized
     fun releaseDeviceOwner(ctx: Context): Boolean {
         if (!canDisable(ctx)) return false
+        AwayModeManager.shutdown(ctx)
         disable(ctx)
         return try {
             val dpm = ctx.getSystemService(DevicePolicyManager::class.java) ?: return false
@@ -314,37 +315,14 @@ object InstallGuardManager {
         val um = ctx.getSystemService(UserManager::class.java) ?: return false
 
         val installLocked = phase == Phase.LOCKED || phase == Phase.COOLDOWN
-        val timeLocked = phase != Phase.OFF
-
         for (r in INSTALL_RESTRICTIONS) setRestriction(um, dpm, admin, r, installLocked)
 
-        // Stop "just change the clock forward" from skipping the cooldown.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            setRestriction(um, dpm, admin, DISALLOW_CONFIG_DATE_TIME, timeLocked)
-        }
-        if (timeLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                if (!dpm.getAutoTimeEnabled(admin)) dpm.setAutoTimeEnabled(admin, true)
-            } catch (_: Exception) {
-            }
-        }
-
-        // Strict build only: block Force stop / Clear data on UltraFocus so the guard
-        // can't be reset from Settings. Test builds keep these available on purpose.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val protect = timeLocked && !isTestBuild(ctx)
-            try {
-                dpm.setUserControlDisabledPackages(
-                    admin,
-                    if (protect) listOf(ctx.packageName) else emptyList()
-                )
-            } catch (_: Exception) {
-            }
-        }
+        // Date/time lock and clear-data protection are shared with Away mode.
+        DoProtection.sync(ctx)
         return true
     }
 
-    private fun setRestriction(
+    internal fun setRestriction(
         um: UserManager,
         dpm: DevicePolicyManager,
         admin: ComponentName,
