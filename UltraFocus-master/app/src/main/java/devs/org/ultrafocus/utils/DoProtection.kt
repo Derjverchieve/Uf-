@@ -41,6 +41,19 @@ object DoProtection {
             } catch (_: Exception) {
             }
         }
+        // As Device Owner we can grant ourselves the notification permission (Android 13+),
+        // so the Away mode countdown notification always shows.
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                dpm.setPermissionGrantState(
+                    admin,
+                    ctx.packageName,
+                    "android.permission.POST_NOTIFICATIONS",
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                )
+            } catch (_: Exception) {
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val protect = anyActive && !InstallGuardManager.isTestBuild(ctx)
             try {

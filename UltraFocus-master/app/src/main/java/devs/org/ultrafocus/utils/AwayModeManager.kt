@@ -2,6 +2,9 @@ package devs.org.ultrafocus.utils
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
@@ -13,6 +16,10 @@ import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import devs.org.ultrafocus.activities.AwayModeActivity
 import devs.org.ultrafocus.services.DeviceAdmin
 import devs.org.ultrafocus.services.InstallGuardReceiver
 
@@ -34,6 +41,10 @@ import devs.org.ultrafocus.services.InstallGuardReceiver
  *  4. The test build (android:testOnly) has an End-now button; the strict build has none,
  *     but the hard cap guarantees it ends.
  *  5. Emergency calls are never affected, and adb / factory reset are never blocked.
+ *  6. Strict build: no instant exit, but an EMERGENCY EXIT that ends the session after a
+ *     short waiting period (cancelable), so a real emergency never traps you.
+ *  7. Schedules (recurring sessions) start themselves; an occurrence you ended early is
+ *     never restarted ([AwaySchedule.lastHandled]).
  */
 object AwayModeManager {
 
@@ -49,7 +60,10 @@ object AwayModeManager {
         val timing: Timing,
         val pausedCount: Int,
         val failed: List<String>,
-        val canEndNow: Boolean
+        val canEndNow: Boolean,
+        val exitAt: Long,
+        val exitWaitMs: Long,
+        val source: String
     )
 
     private const val MIN = 60_000L
@@ -66,6 +80,14 @@ object AwayModeManager {
     private const val KEY_SUSPENDED = "suspended"
     private const val KEY_FAILED = "failed"
     private const val KEY_PAUSED_COUNT = "paused_count"
+    private const val KEY_EXIT_AT = "exit_at"
+    private const val KEY_SOURCE = "source"
+    private const val KEY_SCHEDULES = "schedules"
+    private const val KEY_HISTORY = "history"
+    private const val HISTORY_MAX = 200
+
+    private const val NOTIF_CHANNEL = "away_mode"
+    private const val NOTIF_ID = 7302
 
     const val ACTION_TICK = "devs.org.ultrafocus.AWAY_MODE_TICK"
     private const val ALARM_REQUEST_CODE = 7302
@@ -85,6 +107,8 @@ object AwayModeManager {
     private var lastApplyAt = 0L
     private var cleanedThisProcess = false
     private var scheduledAt = 0L
+    private var lastScheduleCheckAt = 0L
+    private var notifPosted = false
 
     // ── Config / state ────────────────────────────────────────────────────
 
@@ -97,6 +121,14 @@ object AwayModeManager {
     fun isActive(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ACTIVE, false)
 
     fun canEndNow(ctx: Context): Boolean = InstallGuardManager.isTestBuild(ctx)
+
+    /** How long an emergency exit waits before it ends the session (short in the test build). */
+    fun exitWaitMs(ctx: Context): Long =
+        if (InstallGuardManager.isTestBuild(ctx)) 1 * MIN else 10 * MIN
+
+    /** Strict build: schedules are frozen while a session runs (no mid-session loophole). */
+    fun canEditSchedules(ctx: Context): Boolean =
+        InstallGuardManager.isTestBuild(ctx) || !isActive(ctx)
 
     fun getExtraAllowed(ctx: Context): Set<String> =
         prefs(ctx).getStringSet(KEY_EXTRA_ALLOWED, emptySet())?.toSet() ?: emptySet()
@@ -115,6 +147,12 @@ object AwayModeManager {
             if (!cleanedThisProcess && InstallGuardManager.isDeviceOwner(ctx)) {
                 if (releaseAll(ctx)) cleanedThisProcess = true
             }
+            // A scheduled session may be due (checked at most every 10 s).
+            if (now - lastScheduleCheckAt >= 10_000L) {
+                lastScheduleCheckAt = now
+                if (startDueSchedule(ctx, p, now)) return evaluate(ctx)
+            }
+            scheduleNext(ctx, now, null, 0L)
             return false
         }
 
@@ -126,14 +164,23 @@ object AwayModeManager {
             p.edit().putLong(KEY_END_AT, endAt).commit()
         }
         if (now >= endAt) {
-            finish(ctx)
+            finish(ctx, "done")
+            return false
+        }
+        val exitAt = p.getLong(KEY_EXIT_AT, 0L)
+        if (exitAt > 0L && now >= exitAt) {
+            finish(ctx, "emergency")
             return false
         }
 
         if (now - lastApplyAt >= APPLY_EVERY_MS) {
             if (applyPolicy(ctx)) lastApplyAt = now
         }
-        scheduleAlarm(ctx, endAt, now)
+        if (!notifPosted) {
+            postNotification(ctx, endAt)
+            notifPosted = true
+        }
+        scheduleNext(ctx, now, endAt, exitAt)
         return true
     }
 
@@ -145,29 +192,55 @@ object AwayModeManager {
         val t = timing(ctx)
         val d = durationMs.coerceIn(t.minMs, t.maxMs)
         val now = System.currentTimeMillis()
+        startInternal(ctx, now, now + d, "manual")
+        evaluate(ctx)
+        return true
+    }
+
+    private fun startInternal(ctx: Context, now: Long, endAt: Long, source: String) {
         prefs(ctx).edit()
             .putBoolean(KEY_ACTIVE, true)
             .putLong(KEY_START_AT, now)
-            .putLong(KEY_END_AT, now + d)
+            .putLong(KEY_END_AT, endAt)
+            .remove(KEY_EXIT_AT)
+            .putString(KEY_SOURCE, source)
             .commit()
         lastApplyAt = 0L
+        notifPosted = false
         DoProtection.sync(ctx)
-        evaluate(ctx)
-        return true
     }
 
     /** Test build only. */
     @Synchronized
     fun endNow(ctx: Context): Boolean {
         if (!canEndNow(ctx) || !isActive(ctx)) return false
-        finish(ctx)
+        finish(ctx, "ended_early")
+        return true
+    }
+
+    /** Ask to leave early. The session ends by itself after [exitWaitMs]; cancelable meanwhile. */
+    @Synchronized
+    fun requestEmergencyExit(ctx: Context): Boolean {
+        if (!isActive(ctx)) return false
+        val p = prefs(ctx)
+        if (p.getLong(KEY_EXIT_AT, 0L) > 0L) return false
+        p.edit().putLong(KEY_EXIT_AT, System.currentTimeMillis() + exitWaitMs(ctx)).commit()
+        evaluate(ctx)
+        return true
+    }
+
+    @Synchronized
+    fun cancelEmergencyExit(ctx: Context): Boolean {
+        if (!isActive(ctx)) return false
+        prefs(ctx).edit().remove(KEY_EXIT_AT).commit()
+        evaluate(ctx)
         return true
     }
 
     /** Unconditional stop + un-suspend (used before giving up Device Owner). */
     @Synchronized
     fun shutdown(ctx: Context) {
-        finish(ctx)
+        if (isActive(ctx)) finish(ctx, "released") else releaseAll(ctx)
     }
 
     @Synchronized
@@ -190,23 +263,164 @@ object AwayModeManager {
             timing = timing(ctx),
             pausedCount = p.getInt(KEY_PAUSED_COUNT, 0),
             failed = p.getStringSet(KEY_FAILED, emptySet())?.sorted() ?: emptyList(),
-            canEndNow = canEndNow(ctx)
+            canEndNow = canEndNow(ctx),
+            exitAt = p.getLong(KEY_EXIT_AT, 0L),
+            exitWaitMs = exitWaitMs(ctx),
+            source = p.getString(KEY_SOURCE, "manual") ?: "manual"
         )
     }
 
-    private fun finish(ctx: Context) {
+    // ── Schedules ─────────────────────────────────────────────────────────
+
+    private fun readSchedules(p: SharedPreferences): List<AwaySchedule> {
+        val raw = p.getString(KEY_SCHEDULES, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                AwaySchedule(
+                    id = o.getString("id"),
+                    daysMask = o.getInt("days"),
+                    startMin = o.getInt("start"),
+                    durMin = o.getInt("dur"),
+                    enabled = o.optBoolean("on", true),
+                    lastHandled = o.optLong("last", 0L)
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeSchedules(p: SharedPreferences, list: List<AwaySchedule>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("days", it.daysMask)
+                    .put("start", it.startMin)
+                    .put("dur", it.durMin)
+                    .put("on", it.enabled)
+                    .put("last", it.lastHandled)
+            )
+        }
+        p.edit().putString(KEY_SCHEDULES, arr.toString()).commit()
+    }
+
+    fun getSchedules(ctx: Context): List<AwaySchedule> = readSchedules(prefs(ctx))
+
+    @Synchronized
+    fun addSchedule(ctx: Context, daysMask: Int, startMin: Int, durMin: Int): Boolean {
+        if (!canEditSchedules(ctx) || daysMask == 0) return false
+        val maxMin = (timing(ctx).maxMs / MIN).toInt()
+        val minMin = (timing(ctx).minMs / MIN).toInt()
+        val p = prefs(ctx)
+        val s = AwaySchedule(
+            id = UUID.randomUUID().toString(),
+            daysMask = daysMask and 0x7F,
+            startMin = startMin.coerceIn(0, 24 * 60 - 1),
+            durMin = durMin.coerceIn(minMin, maxMin)
+        )
+        writeSchedules(p, readSchedules(p) + s)
+        lastScheduleCheckAt = 0L
+        evaluate(ctx)
+        return true
+    }
+
+    @Synchronized
+    fun removeSchedule(ctx: Context, id: String): Boolean {
+        if (!canEditSchedules(ctx)) return false
+        val p = prefs(ctx)
+        writeSchedules(p, readSchedules(p).filter { it.id != id })
+        return true
+    }
+
+    @Synchronized
+    fun setScheduleEnabled(ctx: Context, id: String, enabled: Boolean): Boolean {
+        if (!canEditSchedules(ctx)) return false
+        val p = prefs(ctx)
+        writeSchedules(p, readSchedules(p).map { if (it.id == id) it.copy(enabled = enabled) else it })
+        lastScheduleCheckAt = 0L
+        evaluate(ctx)
+        return true
+    }
+
+    /** Starts a session if a schedule's occurrence contains [now] and wasn't handled yet. */
+    private fun startDueSchedule(ctx: Context, p: SharedPreferences, now: Long): Boolean {
+        val list = readSchedules(p)
+        if (list.none { it.enabled }) return false
+        if (!InstallGuardManager.isDeviceOwner(ctx)) return false
+        val maxMs = timing(ctx).maxMs
+        var started = false
+        var changed = false
+        val updated = list.map { sch ->
+            if (started || !sch.enabled) return@map sch
+            val occ = AwayScheduleMath.occurrenceContaining(sch, now) ?: return@map sch
+            if (occ[0] == sch.lastHandled) return@map sch
+            val endAt = minOf(occ[1], now + maxMs)
+            if (endAt - now < MIN) return@map sch
+            started = true
+            changed = true
+            startInternal(ctx, now, endAt, "schedule")
+            sch.copy(lastHandled = occ[0])
+        }
+        if (changed) writeSchedules(p, updated)
+        return started
+    }
+
+    // ── History / stats ───────────────────────────────────────────────────
+
+    private fun readHistory(p: SharedPreferences): List<AwaySession> {
+        val raw = p.getString(KEY_HISTORY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                AwaySession(o.getLong("s"), o.getLong("e"), o.optLong("p", 0L), o.optString("r", "done"))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun recordSession(p: SharedPreferences, session: AwaySession) {
+        val all = (readHistory(p) + session).takeLast(HISTORY_MAX)
+        val arr = JSONArray()
+        all.forEach {
+            arr.put(JSONObject().put("s", it.start).put("e", it.end).put("p", it.planned).put("r", it.reason))
+        }
+        p.edit().putString(KEY_HISTORY, arr.toString()).commit()
+    }
+
+    fun stats(ctx: Context): AwayStats =
+        AwayScheduleMath.stats(readHistory(prefs(ctx)), System.currentTimeMillis())
+
+    private fun finish(ctx: Context, reason: String) {
+        val p = prefs(ctx)
+        val now = System.currentTimeMillis()
+        val startAt = p.getLong(KEY_START_AT, 0L)
+        val planned = p.getLong(KEY_END_AT, 0L)
+        if (startAt > 0L) {
+            val actualEnd = if (planned > 0L) minOf(now, planned) else now
+            recordSession(p, AwaySession(startAt, maxOf(actualEnd, startAt), planned, reason))
+        }
         val released = releaseAll(ctx)
         cleanedThisProcess = released
-        prefs(ctx).edit()
+        p.edit()
             .putBoolean(KEY_ACTIVE, false)
             .remove(KEY_START_AT)
             .remove(KEY_END_AT)
+            .remove(KEY_EXIT_AT)
+            .remove(KEY_SOURCE)
             .remove(KEY_SUSPENDED)
             .remove(KEY_FAILED)
             .putInt(KEY_PAUSED_COUNT, 0)
             .commit()
+        cancelNotification(ctx)
         cancelAlarm(ctx)
         DoProtection.sync(ctx)
+        scheduleNext(ctx, now, null, 0L) // re-arm the next scheduled session
     }
 
     // ── Which apps ────────────────────────────────────────────────────────
@@ -374,8 +588,18 @@ object AwayModeManager {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    private fun scheduleAlarm(ctx: Context, endAt: Long, now: Long) {
-        val target = minOf(endAt, now + HEARTBEAT_MS)
+    /** One alarm, aimed at the soonest thing that matters (end, exit, next schedule, heartbeat). */
+    private fun scheduleNext(ctx: Context, now: Long, activeEndAt: Long?, exitAt: Long) {
+        val candidates = mutableListOf<Long>()
+        if (activeEndAt != null) {
+            candidates += activeEndAt
+            if (exitAt > 0L) candidates += exitAt
+            candidates += now + HEARTBEAT_MS
+        }
+        readSchedules(prefs(ctx)).filter { it.enabled }
+            .mapNotNull { AwayScheduleMath.nextStartAfter(it, now) }
+            .minOrNull()?.let { candidates += it }
+        val target = candidates.minOrNull() ?: return
         if (scheduledAt > now && target >= scheduledAt) return
         try {
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
@@ -383,6 +607,45 @@ object AwayModeManager {
             scheduledAt = target
         } catch (_: Exception) {
         }
+    }
+
+    // ── Ongoing notification with a live countdown (the system ticks it, not us) ──
+
+    private fun postNotification(ctx: Context, endAt: Long) {
+        try {
+            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(
+                NotificationChannel(NOTIF_CHANNEL, "Away mode", NotificationManager.IMPORTANCE_LOW)
+            )
+            val open = PendingIntent.getActivity(
+                ctx,
+                0,
+                Intent(ctx, AwayModeActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = Notification.Builder(ctx, NOTIF_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setContentTitle("Away mode is on")
+                .setContentText("Calls, SMS and WhatsApp still work")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .setWhen(endAt)
+                .setShowWhen(true)
+                .build()
+            nm.notify(NOTIF_ID, n)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelNotification(ctx: Context) {
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+        } catch (_: Exception) {
+        }
+        notifPosted = false
     }
 
     private fun cancelAlarm(ctx: Context) {
