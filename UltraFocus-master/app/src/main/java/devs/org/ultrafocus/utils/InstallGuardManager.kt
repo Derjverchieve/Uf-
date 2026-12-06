@@ -82,7 +82,7 @@ object InstallGuardManager {
     private const val ALARM_REQUEST_CODE = 7301
     private const val HEARTBEAT_MS = 15 * MIN
 
-    private val INSTALL_RESTRICTIONS = arrayOf(
+    internal val INSTALL_RESTRICTIONS = arrayOf(
         UserManager.DISALLOW_INSTALL_APPS,
         UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
     )
@@ -106,6 +106,20 @@ object InstallGuardManager {
     }
 
     fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ENABLED, false)
+
+    /**
+     * Read-only: does the guard want installs blocked right now? (guard on, and not inside an
+     * open window). Used by [DoProtection], which owns the actual restrictions.
+     */
+    fun installsLockedByGuard(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        if (!p.getBoolean(KEY_ENABLED, false)) return false
+        val now = System.currentTimeMillis()
+        val openAt = p.getLong(KEY_OPEN_AT, 0L)
+        val closeAt = p.getLong(KEY_CLOSE_AT, 0L)
+        val windowOpen = openAt > 0L && now >= openAt && now < closeAt
+        return !windowOpen
+    }
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -308,16 +322,11 @@ object InstallGuardManager {
     // ── Enforcement ───────────────────────────────────────────────────────
 
     /** @return true if we are Device Owner and the policy was pushed. */
-    private fun applyPolicy(ctx: Context, phase: Phase): Boolean {
+    private fun applyPolicy(ctx: Context, @Suppress("UNUSED_PARAMETER") phase: Phase): Boolean {
         val dpm = ctx.getSystemService(DevicePolicyManager::class.java) ?: return false
         if (!dpm.isDeviceOwnerApp(ctx.packageName)) return false
-        val admin = ComponentName(ctx, DeviceAdmin::class.java)
-        val um = ctx.getSystemService(UserManager::class.java) ?: return false
-
-        val installLocked = phase == Phase.LOCKED || phase == Phase.COOLDOWN
-        for (r in INSTALL_RESTRICTIONS) setRestriction(um, dpm, admin, r, installLocked)
-
-        // Date/time lock and clear-data protection are shared with Away mode.
+        // Install, debugging, date/time and clear-data restrictions are all decided in one place
+        // (DoProtection) from the combined state of Install Guard and Away mode.
         DoProtection.sync(ctx)
         return true
     }

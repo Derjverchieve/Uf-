@@ -63,6 +63,7 @@ object AwayModeManager {
         val canEndNow: Boolean,
         val exitAt: Long,
         val exitWaitMs: Long,
+        val exitsLeft: Int, // -1 = unlimited (test build)
         val source: String
     )
 
@@ -86,6 +87,11 @@ object AwayModeManager {
     private const val KEY_HISTORY = "history"
     private const val HISTORY_MAX = 200
 
+    // Strict build: emergency exits are rationed, and schedule deletion is delayed.
+    private const val EXIT_LIMIT_PER_WEEK = 2
+    private const val WEEK_MS = 7 * 24 * HOUR
+    private const val REMOVAL_DELAY_MS = 24 * HOUR
+
     private const val NOTIF_CHANNEL = "away_mode"
     private const val NOTIF_ID = 7302
 
@@ -108,6 +114,7 @@ object AwayModeManager {
     private var cleanedThisProcess = false
     private var scheduledAt = 0L
     private var lastScheduleCheckAt = 0L
+    private var lastPurgeAt = 0L
     private var notifPosted = false
 
     // ── Config / state ────────────────────────────────────────────────────
@@ -124,7 +131,16 @@ object AwayModeManager {
 
     /** How long an emergency exit waits before it ends the session (short in the test build). */
     fun exitWaitMs(ctx: Context): Long =
-        if (InstallGuardManager.isTestBuild(ctx)) 1 * MIN else 10 * MIN
+        if (InstallGuardManager.isTestBuild(ctx)) 1 * MIN else 20 * MIN
+
+    /** Emergency exits still available this week (-1 = unlimited, test build). */
+    fun exitsLeft(ctx: Context): Int {
+        if (InstallGuardManager.isTestBuild(ctx)) return -1
+        val used = AwayScheduleMath.countRecent(
+            readHistory(prefs(ctx)), "emergency", System.currentTimeMillis(), WEEK_MS
+        )
+        return (EXIT_LIMIT_PER_WEEK - used).coerceAtLeast(0)
+    }
 
     /** Strict build: schedules are frozen while a session runs (no mid-session loophole). */
     fun canEditSchedules(ctx: Context): Boolean =
@@ -141,6 +157,11 @@ object AwayModeManager {
         val ctx = context.applicationContext
         val p = prefs(ctx)
         val now = System.currentTimeMillis()
+
+        if (now - lastPurgeAt >= 10_000L) {
+            lastPurgeAt = now
+            purgeDueRemovals(p, now)
+        }
 
         if (!p.getBoolean(KEY_ACTIVE, false)) {
             // Not active: make sure nothing is left suspended (once per process).
@@ -222,6 +243,7 @@ object AwayModeManager {
     @Synchronized
     fun requestEmergencyExit(ctx: Context): Boolean {
         if (!isActive(ctx)) return false
+        if (exitsLeft(ctx) == 0) return false
         val p = prefs(ctx)
         if (p.getLong(KEY_EXIT_AT, 0L) > 0L) return false
         p.edit().putLong(KEY_EXIT_AT, System.currentTimeMillis() + exitWaitMs(ctx)).commit()
@@ -266,6 +288,7 @@ object AwayModeManager {
             canEndNow = canEndNow(ctx),
             exitAt = p.getLong(KEY_EXIT_AT, 0L),
             exitWaitMs = exitWaitMs(ctx),
+            exitsLeft = exitsLeft(ctx),
             source = p.getString(KEY_SOURCE, "manual") ?: "manual"
         )
     }
@@ -284,7 +307,8 @@ object AwayModeManager {
                     startMin = o.getInt("start"),
                     durMin = o.getInt("dur"),
                     enabled = o.optBoolean("on", true),
-                    lastHandled = o.optLong("last", 0L)
+                    lastHandled = o.optLong("last", 0L),
+                    removeAt = o.optLong("rm", 0L)
                 )
             }
         } catch (_: Exception) {
@@ -303,6 +327,7 @@ object AwayModeManager {
                     .put("dur", it.durMin)
                     .put("on", it.enabled)
                     .put("last", it.lastHandled)
+                    .put("rm", it.removeAt)
             )
         }
         p.edit().putString(KEY_SCHEDULES, arr.toString()).commit()
@@ -328,17 +353,44 @@ object AwayModeManager {
         return true
     }
 
+    /**
+     * Test build: deletes now. Strict build: deletion is DELAYED by 24 h (the schedule keeps
+     * running until then), so a session can't be dodged by deleting it right before it starts.
+     */
     @Synchronized
     fun removeSchedule(ctx: Context, id: String): Boolean {
         if (!canEditSchedules(ctx)) return false
         val p = prefs(ctx)
-        writeSchedules(p, readSchedules(p).filter { it.id != id })
+        if (InstallGuardManager.isTestBuild(ctx)) {
+            writeSchedules(p, readSchedules(p).filter { it.id != id })
+        } else {
+            val at = System.currentTimeMillis() + REMOVAL_DELAY_MS
+            writeSchedules(p, readSchedules(p).map {
+                if (it.id == id && it.removeAt == 0L) it.copy(removeAt = at) else it
+            })
+        }
         return true
+    }
+
+    /** Changed your mind before the delay ran out. */
+    @Synchronized
+    fun cancelScheduleRemoval(ctx: Context, id: String): Boolean {
+        val p = prefs(ctx)
+        writeSchedules(p, readSchedules(p).map { if (it.id == id) it.copy(removeAt = 0L) else it })
+        return true
+    }
+
+    private fun purgeDueRemovals(p: SharedPreferences, now: Long) {
+        val list = readSchedules(p)
+        val due = AwayScheduleMath.dueForRemoval(list, now)
+        if (due.isNotEmpty()) writeSchedules(p, list.filter { it.id !in due })
     }
 
     @Synchronized
     fun setScheduleEnabled(ctx: Context, id: String, enabled: Boolean): Boolean {
         if (!canEditSchedules(ctx)) return false
+        // Strict build: switching a schedule OFF is a loophole; deleting it is delayed instead.
+        if (!enabled && !InstallGuardManager.isTestBuild(ctx)) return false
         val p = prefs(ctx)
         writeSchedules(p, readSchedules(p).map { if (it.id == id) it.copy(enabled = enabled) else it })
         lastScheduleCheckAt = 0L

@@ -15,7 +15,9 @@ data class AwaySchedule(
     val startMin: Int,
     val durMin: Int,
     val enabled: Boolean = true,
-    val lastHandled: Long = 0L
+    val lastHandled: Long = 0L,
+    /** Strict build: deleting a schedule only takes effect at this time (0 = not pending). */
+    val removeAt: Long = 0L
 )
 
 /** One finished Away session, for stats. [reason]: done, ended_early, emergency, released. */
@@ -33,6 +35,14 @@ object AwayScheduleMath {
     const val STREAK_MIN_MINUTES = 30
 
     fun dayBit(dayOfWeek: Int): Int = 1 shl (dayOfWeek - 1)
+
+    /** How many sessions with [reason] ended within the last [windowMs]. */
+    fun countRecent(history: List<AwaySession>, reason: String, now: Long, windowMs: Long): Int =
+        history.count { it.reason == reason && it.end >= now - windowMs }
+
+    /** Ids of schedules whose delayed removal is due. */
+    fun dueForRemoval(list: List<AwaySchedule>, now: Long): List<String> =
+        list.filter { it.removeAt > 0L && now >= it.removeAt }.map { it.id }
 
     private fun startOn(base: Long, dayOffset: Int, startMin: Int): Calendar {
         val cal = Calendar.getInstance()

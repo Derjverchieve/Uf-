@@ -36,9 +36,12 @@ android {
         applicationId = "devs.org.ultrafocus"
         minSdk = 26
         targetSdk = 35
-        // Minutes since epoch: always goes up, so a newer build can never be refused as a
-        // "downgrade" (INSTALL_FAILED_VERSION_DOWNGRADE), whichever build type made it.
-        versionCode = (System.currentTimeMillis() / 60_000L).toInt()
+        // Always goes up, so a newer build is never refused as a "downgrade"
+        // (INSTALL_FAILED_VERSION_DOWNGRADE). CI passes the commit time in minutes so the Debug
+        // and Release builds of ONE run share the same versionCode and can replace each other.
+        // Without it (local builds) we use minutes since epoch.
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull()
+            ?: (System.currentTimeMillis() / 60_000L).toInt()
         versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

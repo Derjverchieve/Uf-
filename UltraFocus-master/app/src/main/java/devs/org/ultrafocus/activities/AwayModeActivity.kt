@@ -143,7 +143,8 @@ class AwayModeActivity : AppCompatActivity() {
         txtInfo.text = essentialText
 
         val exitPending = s.active && s.exitAt > 0L
-        btnExit.text = "Emergency exit (ends in ${fmt(s.exitWaitMs)})"
+        btnExit.text = "Emergency exit (ends in ${fmt(s.exitWaitMs)}" +
+            (if (s.exitsLeft >= 0) ", ${s.exitsLeft} left this week)" else ")")
         btnStart.visibleIf(s.isDeviceOwner && !s.active)
         btnExit.visibleIf(s.active && !exitPending)
         btnCancelExit.visibleIf(exitPending)
@@ -255,10 +256,15 @@ class AwayModeActivity : AppCompatActivity() {
 
     private fun confirmExit() {
         val s = AwayModeManager.status(this)
+        if (s.exitsLeft == 0) {
+            toast("No emergency exits left this week. Calls and SMS still work.")
+            return
+        }
+        val limit = if (s.exitsLeft > 0) " You have ${s.exitsLeft} left this week." else ""
         MaterialAlertDialogBuilder(this)
             .setTitle("Emergency exit?")
             .setMessage(
-                "Away mode will end in ${fmt(s.exitWaitMs)}. You can cancel before then. " +
+                "Away mode will end in ${fmt(s.exitWaitMs)}. You can cancel before then.$limit " +
                     "Is this a real emergency?"
             )
             .setPositiveButton("Start the countdown") { _, _ ->
@@ -288,16 +294,38 @@ class AwayModeActivity : AppCompatActivity() {
             toast("Locked while Away mode is running")
             return
         }
-        val toggle = if (sch.enabled) "Turn off" else "Turn on"
-        MaterialAlertDialogBuilder(this)
-            .setTitle(scheduleLabel(sch))
-            .setItems(arrayOf(toggle, "Delete")) { _, which ->
-                if (which == 0) AwayModeManager.setScheduleEnabled(this, sch.id, !sch.enabled)
-                else AwayModeManager.removeSchedule(this, sch.id)
-                showSchedules()
-            }
-            .setNegativeButton("Back") { _, _ -> showSchedules() }
-            .show()
+        val test = AwayModeManager.canEndNow(this) // true only in the test build
+        if (test) {
+            val toggle = if (sch.enabled) "Turn off" else "Turn on"
+            MaterialAlertDialogBuilder(this)
+                .setTitle(scheduleLabel(sch))
+                .setItems(arrayOf(toggle, "Delete")) { _, which ->
+                    if (which == 0) AwayModeManager.setScheduleEnabled(this, sch.id, !sch.enabled)
+                    else AwayModeManager.removeSchedule(this, sch.id)
+                    showSchedules()
+                }
+                .setNegativeButton("Back") { _, _ -> showSchedules() }
+                .show()
+        } else if (sch.removeAt > 0L) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(scheduleLabel(sch))
+                .setItems(arrayOf("Keep it (cancel deletion)")) { _, _ ->
+                    AwayModeManager.cancelScheduleRemoval(this, sch.id)
+                    showSchedules()
+                }
+                .setNegativeButton("Back") { _, _ -> showSchedules() }
+                .show()
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(scheduleLabel(sch))
+                .setItems(arrayOf("Delete (takes 24 h to apply)")) { _, _ ->
+                    AwayModeManager.removeSchedule(this, sch.id)
+                    toast("It keeps running for 24 h, then is deleted")
+                    showSchedules()
+                }
+                .setNegativeButton("Back") { _, _ -> showSchedules() }
+                .show()
+        }
     }
 
     private fun addScheduleDays() {
@@ -347,8 +375,12 @@ class AwayModeActivity : AppCompatActivity() {
         val h = s.startMin / 60
         val m = s.startMin % 60
         val time = "%02d:%02d".format(h, m)
-        return daysText(s.daysMask) + " " + time + " for " + presetLabel(s.durMin) +
-            if (s.enabled) "" else " (off)"
+        val state = when {
+            s.removeAt > 0L -> " (deleting in ${fmt(s.removeAt - System.currentTimeMillis())})"
+            !s.enabled -> " (off)"
+            else -> ""
+        }
+        return daysText(s.daysMask) + " " + time + " for " + presetLabel(s.durMin) + state
     }
 
     private fun daysText(mask: Int): String {

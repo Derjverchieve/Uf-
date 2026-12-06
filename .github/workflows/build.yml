@@ -7,6 +7,14 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false   # a Release failure must never stop the Debug APK
+      matrix:
+        include:
+          - variant: Debug
+            dir: debug
+          - variant: Release
+            dir: release
     steps:
     - uses: actions/checkout@v4
 
@@ -15,6 +23,7 @@ jobs:
       with:
         java-version: '17'
         distribution: 'temurin'
+        cache: gradle
 
     - name: Restore signing key
       env:
@@ -28,16 +37,24 @@ jobs:
         cd UltraFocus-master
         echo "$KEYSTORE_BASE64" | base64 -d > ultrafocus.jks
         printf 'storeFile=ultrafocus.jks\nstorePassword=%s\nkeyAlias=ultrafocus\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > keystore.properties
-        keytool -list -keystore ultrafocus.jks -storepass "$KEYSTORE_PASSWORD" | grep -i "sha"
 
     - name: Make gradlew executable
       run: chmod +x ./UltraFocus-master/gradlew
 
-    - name: Build Debug APK
-      run: cd UltraFocus-master && ./gradlew assembleDebug
+    - name: Build ${{ matrix.variant }} APK
+      run: |
+        VC=$(( $(git log -1 --format=%ct) / 60 ))
+        echo "versionCode = $VC"
+        cd UltraFocus-master && ./gradlew assemble${{ matrix.variant }} -PversionCodeOverride=$VC
+
+    - name: Verify signature
+      continue-on-error: true
+      run: |
+        APKSIGNER="$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner"
+        "$APKSIGNER" verify --print-certs UltraFocus-master/app/build/outputs/apk/${{ matrix.dir }}/app-${{ matrix.dir }}.apk | grep -E "Signer #1 certificate SHA-256|DN:" || true
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
-        name: app-debug
-        path: UltraFocus-master/app/build/outputs/apk/debug/app-debug.apk
+        name: app-${{ matrix.dir }}
+        path: UltraFocus-master/app/build/outputs/apk/${{ matrix.dir }}/app-${{ matrix.dir }}.apk
