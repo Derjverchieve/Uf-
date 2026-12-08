@@ -92,6 +92,9 @@ object AwayModeManager {
     private const val WEEK_MS = 7 * 24 * HOUR
     private const val REMOVAL_DELAY_MS = 24 * HOUR
 
+    // A schedule starts its session at its start time, or up to this late (phone was dozing/off).
+    private const val SCHEDULE_START_GRACE_MS = 15 * MIN
+
     private const val NOTIF_CHANNEL = "away_mode"
     private const val NOTIF_ID = 7302
 
@@ -408,8 +411,8 @@ object AwayModeManager {
         var changed = false
         val updated = list.map { sch ->
             if (started || !sch.enabled) return@map sch
-            val occ = AwayScheduleMath.occurrenceContaining(sch, now) ?: return@map sch
-            if (occ[0] == sch.lastHandled) return@map sch
+            val occ = AwayScheduleMath.occurrenceToStart(sch, now, SCHEDULE_START_GRACE_MS)
+                ?: return@map sch
             val endAt = minOf(occ[1], now + maxMs)
             if (endAt - now < MIN) return@map sch
             started = true
@@ -453,26 +456,36 @@ object AwayModeManager {
         val now = System.currentTimeMillis()
         val startAt = p.getLong(KEY_START_AT, 0L)
         val planned = p.getLong(KEY_END_AT, 0L)
-        if (startAt > 0L) {
-            val actualEnd = if (planned > 0L) minOf(now, planned) else now
-            recordSession(p, AwaySession(startAt, maxOf(actualEnd, startAt), planned, reason))
-        }
-        val released = releaseAll(ctx)
-        cleanedThisProcess = released
+
+        // 1) END THE SESSION FIRST. Nothing below can keep it alive: even if every cleanup step
+        //    fails, the session is over and the not-active path keeps retrying the un-suspend.
         p.edit()
             .putBoolean(KEY_ACTIVE, false)
             .remove(KEY_START_AT)
             .remove(KEY_END_AT)
             .remove(KEY_EXIT_AT)
             .remove(KEY_SOURCE)
-            .remove(KEY_SUSPENDED)
-            .remove(KEY_FAILED)
             .putInt(KEY_PAUSED_COUNT, 0)
             .commit()
-        cancelNotification(ctx)
-        cancelAlarm(ctx)
-        DoProtection.sync(ctx)
-        scheduleNext(ctx, now, null, 0L) // re-arm the next scheduled session
+        cleanedThisProcess = false
+
+        // 2) Cleanup, each step guarded on its own.
+        try {
+            if (startAt > 0L) {
+                val actualEnd = if (planned > 0L) minOf(now, planned) else now
+                recordSession(p, AwaySession(startAt, maxOf(actualEnd, startAt), planned, reason))
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            cleanedThisProcess = releaseAll(ctx)
+        } catch (_: Exception) {
+        }
+        p.edit().remove(KEY_SUSPENDED).remove(KEY_FAILED).commit()
+        try { cancelNotification(ctx) } catch (_: Exception) { }
+        try { cancelAlarm(ctx) } catch (_: Exception) { }
+        try { DoProtection.sync(ctx) } catch (_: Exception) { }
+        try { scheduleNext(ctx, now, null, 0L) } catch (_: Exception) { } // re-arm next schedule
     }
 
     // ── Which apps ────────────────────────────────────────────────────────

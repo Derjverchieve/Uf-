@@ -69,6 +69,19 @@ object AwayScheduleMath {
         return null
     }
 
+    /**
+     * The occurrence that should be started right now, or null. A schedule only starts a session
+     * at (or shortly after, up to [graceMs]) its start time. Never mid-window: otherwise ending a
+     * manual session, or adding a schedule, inside a window would instantly start Away mode again.
+     */
+    fun occurrenceToStart(s: AwaySchedule, now: Long, graceMs: Long): LongArray? {
+        if (!s.enabled) return null
+        val occ = occurrenceContaining(s, now) ?: return null
+        if (occ[0] == s.lastHandled) return null
+        if (now - occ[0] > graceMs) return null
+        return occ
+    }
+
     /** The next occurrence start strictly after [now], or null if the schedule has no days. */
     fun nextStartAfter(s: AwaySchedule, now: Long): Long? {
         if (s.daysMask == 0 || s.durMin <= 0) return null
