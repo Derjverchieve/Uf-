@@ -11,6 +11,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -154,7 +155,7 @@ object AwayModeManager {
 
     // ── Core ──────────────────────────────────────────────────────────────
 
-    /** Call often (watchdog, boot, alarm, UI). Idempotent. @return true while Away mode is on. */
+    /** Call often (accessibility-service heartbeat, boot, alarm, UI). Idempotent. @return true while Away mode is on. */
     @Synchronized
     fun evaluate(context: Context): Boolean {
         val ctx = context.applicationContext
@@ -397,6 +398,26 @@ object AwayModeManager {
         val p = prefs(ctx)
         writeSchedules(p, readSchedules(p).map { if (it.id == id) it.copy(enabled = enabled) else it })
         lastScheduleCheckAt = 0L
+        evaluate(ctx)
+        return true
+    }
+
+    /**
+     * The user explicitly asked to start the window they are currently inside (for example right
+     * after adding a schedule mid-window). Runs until that window ends.
+     */
+    @Synchronized
+    fun startFromSchedule(ctx: Context, scheduleId: String): Boolean {
+        if (!InstallGuardManager.isDeviceOwner(ctx) || isActive(ctx)) return false
+        val p = prefs(ctx)
+        val list = readSchedules(p)
+        val sch = list.firstOrNull { it.id == scheduleId } ?: return false
+        val now = System.currentTimeMillis()
+        val occ = AwayScheduleMath.occurrenceContaining(sch, now) ?: return false
+        val endAt = minOf(occ[1], now + timing(ctx).maxMs)
+        if (endAt - now < MIN) return false
+        startInternal(ctx, now, endAt, "schedule")
+        writeSchedules(p, list.map { if (it.id == scheduleId) it.copy(lastHandled = occ[0]) else it })
         evaluate(ctx)
         return true
     }
@@ -644,7 +665,7 @@ object AwayModeManager {
         }
     }
 
-    // ── Alarm (only a nudge; evaluate() also runs from the watchdog, boot and UI) ──
+    // ── Alarm (only a nudge; evaluate() also runs from the accessibility service, boot and UI) ──
 
     private fun alarmIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
         ctx,
@@ -668,7 +689,14 @@ object AwayModeManager {
         if (scheduledAt > now && target >= scheduledAt) return
         try {
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maxOf(target, now + 1_000L), alarmIntent(ctx))
+            val at = maxOf(target, now + 1_000L)
+            val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            try {
+                if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+            }
             scheduledAt = target
         } catch (_: Exception) {
         }

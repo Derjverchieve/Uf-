@@ -346,7 +346,7 @@ object InstallGuardManager {
         }
     }
 
-    // ── Alarms (only a nudge; evaluate() also runs from the watchdog, boot and UI) ──
+    // ── Alarms (only a nudge; evaluate() also runs from the accessibility service, boot and UI) ──
 
     private fun alarmIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
         ctx,
@@ -361,7 +361,14 @@ object InstallGuardManager {
         if (scheduledAt > now && target >= scheduledAt) return
         try {
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maxOf(target, now + 1_000L), alarmIntent(ctx))
+            val at = maxOf(target, now + 1_000L)
+            val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            try {
+                if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx))
+            }
             scheduledAt = target
         } catch (_: Exception) {
         }

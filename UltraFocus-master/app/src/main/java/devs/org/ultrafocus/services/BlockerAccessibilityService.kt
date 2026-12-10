@@ -103,6 +103,7 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     private lateinit var appRepository: AppRepository
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var timedFeaturesJob: Job? = null
     private var isServiceReady = false
     private lateinit var kioskOverlayManager: KioskOverlayManager
 
@@ -233,6 +234,22 @@ class BlockerAccessibilityService : AccessibilityService() {
                     kioskOverlayManager.hidePersistentTimer()
                     kioskGraceStartMs = null // fresh accumulator for the next session
                 }
+            }
+        }
+
+        // Heartbeat for the timed Device Owner features (Install Guard windows, Away mode
+        // start/end, schedules). This service stays alive while enabled and the system restarts
+        // it if it dies, unlike an alarm, which some ROMs cancel or delay. evaluate() is
+        // idempotent and thread-safe.
+        timedFeaturesJob?.cancel()
+        timedFeaturesJob = serviceScope.launch(Dispatchers.Default) {
+            while (true) {
+                try {
+                    devs.org.ultrafocus.utils.InstallGuardManager.evaluate(applicationContext)
+                    devs.org.ultrafocus.utils.AwayModeManager.evaluate(applicationContext)
+                } catch (_: Exception) {
+                }
+                delay(5_000L)
             }
         }
     }
@@ -1161,6 +1178,7 @@ class BlockerAccessibilityService : AccessibilityService() {
         super.onDestroy()
         try { contentResolver.unregisterContentObserver(volumeObserver) } catch (_: Exception) {}
         previewClickJob?.cancel()
+        timedFeaturesJob?.cancel()
         serviceScope.cancel()
         isServiceReady = false
         currentlyBlockedApps.clear()
