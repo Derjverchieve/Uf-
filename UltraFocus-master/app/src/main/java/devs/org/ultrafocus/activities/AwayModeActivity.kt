@@ -1,6 +1,8 @@
 package devs.org.ultrafocus.activities
 
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Handler
 import android.provider.Settings
@@ -44,6 +46,7 @@ class AwayModeActivity : AppCompatActivity() {
     private lateinit var btnSchedules: MaterialButton
     private lateinit var btnAllowed: MaterialButton
     private lateinit var btnEnd: MaterialButton
+    private lateinit var btnDiag: MaterialButton
 
     // Mon..Sun, with Calendar day-of-week numbers (Sun=1 ... Sat=7).
     private val dayNames = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -89,6 +92,7 @@ class AwayModeActivity : AppCompatActivity() {
         btnEnd = button("End now (test build)") { confirmEnd() }.also { root.addView(it) }
         btnSchedules = button("Schedules") { showSchedules() }.also { root.addView(it) }
         btnAllowed = button("Choose extra allowed apps") { chooseAllowedApps() }.also { root.addView(it) }
+        btnDiag = button("Diagnostics") { showDiagnostics() }.also { root.addView(it) }
 
         txtInfo = label("", 13f).also {
             it.setPadding(0, dp(20), 0, 0)
@@ -260,6 +264,25 @@ class AwayModeActivity : AppCompatActivity() {
                 refresh()
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showDiagnostics() {
+        val report = AwayModeManager.diagnose(this)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Diagnostics")
+            .setMessage(report)
+            .setPositiveButton("Run check now") { _, _ ->
+                AwayModeManager.forceScheduleCheck(this)
+                refresh()
+                showDiagnostics()
+            }
+            .setNeutralButton("Copy") { _, _ ->
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("UltraFocus diagnostics", report))
+                toast("Copied")
+            }
+            .setNegativeButton("Close", null)
             .show()
     }
 

@@ -82,6 +82,23 @@ object AwayScheduleMath {
         return occ
     }
 
+    /** Plain-English reason a schedule is or isn't starting right now (for the diagnostics screen). */
+    fun explain(s: AwaySchedule, now: Long, graceMs: Long): String {
+        if (!s.enabled) return "switched off"
+        if (s.daysMask == 0 || s.durMin <= 0) return "no days or zero length"
+        val occ = occurrenceContaining(s, now)
+        if (occ == null) {
+            return if (nextStartAfter(s, now) == null) "no upcoming start" else "waiting for its next start"
+        }
+        if (occ[0] == s.lastHandled) return "this window already started once, so it won't start again"
+        val late = (now - occ[0]) / 60_000L
+        if (now - occ[0] > graceMs) {
+            return "inside its window but started ${late} min ago (past the ${graceMs / 60_000L} min " +
+                "grace), so it won't start mid-window"
+        }
+        return "READY: should start right now"
+    }
+
     /** The next occurrence start strictly after [now], or null if the schedule has no days. */
     fun nextStartAfter(s: AwaySchedule, now: Long): Long? {
         if (s.daysMask == 0 || s.durMin <= 0) return null

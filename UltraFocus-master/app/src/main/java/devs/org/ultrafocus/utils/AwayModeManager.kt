@@ -13,12 +13,16 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import devs.org.ultrafocus.activities.AwayModeActivity
 import devs.org.ultrafocus.services.DeviceAdmin
@@ -119,6 +123,12 @@ object AwayModeManager {
     private var scheduledAt = 0L
     private var lastScheduleCheckAt = 0L
     private var lastPurgeAt = 0L
+
+    // Diagnostics (in memory; the accessibility service lives in this same process).
+    @Volatile private var lastHeartbeatAt = 0L
+    @Volatile private var lastError: String? = null
+    private var lastVerdict = "no schedule check has run yet"
+    private var lastVerdictAt = 0L
     private var notifPosted = false
 
     // ── Config / state ────────────────────────────────────────────────────
@@ -422,11 +432,103 @@ object AwayModeManager {
         return true
     }
 
+    // ── Diagnostics ───────────────────────────────────────────────────────
+
+    fun noteHeartbeat() {
+        lastHeartbeatAt = System.currentTimeMillis()
+    }
+
+    fun noteError(where: String, e: Throwable) {
+        lastError = "$where: ${e.javaClass.simpleName}: ${e.message ?: ""} at " +
+            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+    }
+
+    /** Re-run the schedule check immediately (diagnostics "Run check now"). */
+    @Synchronized
+    fun forceScheduleCheck(ctx: Context) {
+        lastScheduleCheckAt = 0L
+        lastPurgeAt = 0L
+        evaluate(ctx)
+    }
+
+    private fun hhmm(min: Int) = "%02d:%02d".format(min / 60, min % 60)
+
+    private fun daysName(mask: Int): String {
+        val names = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        if (mask and 0x7F == 0x7F) return "Every day"
+        return (0 until 7).filter { (mask and (1 shl it)) != 0 }.joinToString(",") { names[it] }
+    }
+
+    private fun ago(ts: Long, now: Long): String =
+        if (ts <= 0L) "never" else "${(now - ts) / 1000}s ago"
+
+    fun isAccessibilityEnabled(ctx: Context): Boolean {
+        val enabled = Settings.Secure.getString(
+            ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.contains(ctx.packageName, ignoreCase = true)
+    }
+
+    /** One screenshot-able report of everything that decides whether a schedule can start. */
+    fun diagnose(context: Context): String {
+        val ctx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val p = prefs(ctx)
+        val fmt = SimpleDateFormat("EEE yyyy-MM-dd HH:mm:ss", Locale.US)
+        val sb = StringBuilder()
+
+        val pi = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0) } catch (_: Exception) { null }
+        @Suppress("DEPRECATION")
+        sb.append("Build: ").append(if (InstallGuardManager.isTestBuild(ctx)) "TEST" else "STRICT")
+            .append("  v").append(pi?.versionName ?: "?").append(" (code ").append(pi?.versionCode ?: 0).append(")\n")
+        sb.append("Time: ").append(fmt.format(Date(now))).append("  ").append(java.util.TimeZone.getDefault().id).append("\n")
+        sb.append("Device Owner: ").append(if (InstallGuardManager.isDeviceOwner(ctx)) "YES" else "NO  <-- schedules and Away need this").append("\n")
+        sb.append("Accessibility service: ").append(if (isAccessibilityEnabled(ctx)) "ON" else "OFF  <-- turn it on, it is the heartbeat").append("\n")
+        sb.append("Heartbeat (5 s loop): last tick ").append(ago(lastHeartbeatAt, now)).append("\n")
+
+        val exactOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try { ctx.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true } catch (_: Exception) { false }
+        } else true
+        sb.append("Exact alarms allowed: ").append(if (exactOk) "yes" else "no (using inexact)").append("\n")
+        sb.append("Next alarm set for: ").append(
+            if (scheduledAt > 0L) fmt.format(Date(scheduledAt)) + " (in ${(scheduledAt - now) / 1000}s)" else "none"
+        ).append("\n")
+        sb.append("Away active now: ").append(if (isActive(ctx)) "yes" else "no").append("\n")
+        sb.append("Last schedule check: ").append(ago(lastVerdictAt, now)).append("\n\n")
+
+        val list = readSchedules(p)
+        sb.append("Schedules saved: ").append(list.size).append("\n")
+        for (s in list) {
+            val next = AwayScheduleMath.nextStartAfter(s, now)
+            sb.append("- ").append(daysName(s.daysMask)).append(" ").append(hhmm(s.startMin))
+                .append(" for ").append(s.durMin).append(" min, ").append(if (s.enabled) "on" else "off")
+                .append(", next start: ").append(if (next != null) fmt.format(Date(next)) else "none").append("\n")
+        }
+        sb.append("\nVerdict at last check:\n").append(lastVerdict).append("\n")
+        sb.append("\nLast hidden error: ").append(lastError ?: "none")
+        return sb.toString()
+    }
+
     /** Starts a session if a schedule's occurrence contains [now] and wasn't handled yet. */
     private fun startDueSchedule(ctx: Context, p: SharedPreferences, now: Long): Boolean {
         val list = readSchedules(p)
-        if (list.none { it.enabled }) return false
-        if (!InstallGuardManager.isDeviceOwner(ctx)) return false
+        lastVerdictAt = now
+        if (list.isEmpty()) {
+            lastVerdict = "no schedules saved"
+            return false
+        }
+        if (list.none { it.enabled }) {
+            lastVerdict = "every schedule is switched off"
+            return false
+        }
+        if (!InstallGuardManager.isDeviceOwner(ctx)) {
+            lastVerdict = "UltraFocus is NOT Device Owner, so schedules cannot start"
+            return false
+        }
+        lastVerdict = list.joinToString("\n") {
+            "- ${daysName(it.daysMask)} ${hhmm(it.startMin)}: " +
+                AwayScheduleMath.explain(it, now, SCHEDULE_START_GRACE_MS)
+        }
         val maxMs = timing(ctx).maxMs
         var started = false
         var changed = false

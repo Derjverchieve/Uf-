@@ -244,10 +244,16 @@ class BlockerAccessibilityService : AccessibilityService() {
         timedFeaturesJob?.cancel()
         timedFeaturesJob = serviceScope.launch(Dispatchers.Default) {
             while (true) {
+                devs.org.ultrafocus.utils.AwayModeManager.noteHeartbeat()
                 try {
                     devs.org.ultrafocus.utils.InstallGuardManager.evaluate(applicationContext)
+                } catch (e: Exception) {
+                    devs.org.ultrafocus.utils.AwayModeManager.noteError("InstallGuard", e)
+                }
+                try {
                     devs.org.ultrafocus.utils.AwayModeManager.evaluate(applicationContext)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    devs.org.ultrafocus.utils.AwayModeManager.noteError("AwayMode", e)
                 }
                 delay(5_000L)
             }
