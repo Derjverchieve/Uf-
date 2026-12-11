@@ -89,6 +89,7 @@ object AwayModeManager {
     private const val KEY_EXIT_AT = "exit_at"
     private const val KEY_SOURCE = "source"
     private const val KEY_SCHEDULES = "schedules"
+    private const val KEY_LAST_ALARM_AT = "last_alarm_at"
     private const val KEY_HISTORY = "history"
     private const val HISTORY_MAX = 200
 
@@ -171,6 +172,8 @@ object AwayModeManager {
         val ctx = context.applicationContext
         val p = prefs(ctx)
         val now = System.currentTimeMillis()
+
+        TimerKeepAlive.ensure(ctx)
 
         if (now - lastPurgeAt >= 10_000L) {
             lastPurgeAt = now
@@ -438,6 +441,13 @@ object AwayModeManager {
         lastHeartbeatAt = System.currentTimeMillis()
     }
 
+    /** The system alarm reached us (persisted, so it survives the process being killed). */
+    fun noteAlarm(ctx: Context) {
+        prefs(ctx).edit().putLong(KEY_LAST_ALARM_AT, System.currentTimeMillis()).apply()
+    }
+
+    fun hasEnabledSchedules(ctx: Context): Boolean = readSchedules(prefs(ctx)).any { it.enabled }
+
     fun noteError(where: String, e: Throwable) {
         lastError = "$where: ${e.javaClass.simpleName}: ${e.message ?: ""} at " +
             SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -483,8 +493,14 @@ object AwayModeManager {
             .append("  v").append(pi?.versionName ?: "?").append(" (code ").append(pi?.versionCode ?: 0).append(")\n")
         sb.append("Time: ").append(fmt.format(Date(now))).append("  ").append(java.util.TimeZone.getDefault().id).append("\n")
         sb.append("Device Owner: ").append(if (InstallGuardManager.isDeviceOwner(ctx)) "YES" else "NO  <-- schedules and Away need this").append("\n")
-        sb.append("Accessibility service: ").append(if (isAccessibilityEnabled(ctx)) "ON" else "OFF  <-- turn it on, it is the heartbeat").append("\n")
+        sb.append("Accessibility service: ").append(if (isAccessibilityEnabled(ctx)) "ON" else "OFF (optional now; only needed for app blocking)").append("\n")
+        sb.append("Timer service: ").append(
+            if (devs.org.ultrafocus.services.TimerKeepAliveService.running) "RUNNING"
+            else if (devs.org.ultrafocus.utils.TimerKeepAlive.isNeeded(ctx)) "NOT running yet (should start within seconds)"
+            else "not needed (no schedules, Away or Install Guard)"
+        ).append("\n")
         sb.append("Heartbeat (5 s loop): last tick ").append(ago(lastHeartbeatAt, now)).append("\n")
+        sb.append("Last system alarm received: ").append(ago(p.getLong(KEY_LAST_ALARM_AT, 0L), now)).append("\n")
 
         val exactOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try { ctx.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true } catch (_: Exception) { false }

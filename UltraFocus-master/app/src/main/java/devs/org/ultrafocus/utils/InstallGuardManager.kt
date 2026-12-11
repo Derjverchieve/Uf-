@@ -220,6 +220,7 @@ object InstallGuardManager {
             .commit()
         lastApplied = null
         evaluate(ctx)
+        TimerKeepAlive.ensure(ctx)
         return true
     }
 

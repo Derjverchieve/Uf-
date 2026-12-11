@@ -14,6 +14,7 @@ import devs.org.ultrafocus.utils.InstallGuardManager
 class InstallGuardReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        AwayModeManager.noteAlarm(app)
         InstallGuardManager.evaluate(app)
         AwayModeManager.evaluate(app)
     }
