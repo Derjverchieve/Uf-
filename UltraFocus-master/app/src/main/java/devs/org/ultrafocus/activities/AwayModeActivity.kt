@@ -1,11 +1,9 @@
 package devs.org.ultrafocus.activities
 
-import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Handler
-import android.provider.Settings
 import android.os.Looper
 import android.text.InputType
 import android.view.View
@@ -21,8 +19,6 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import devs.org.ultrafocus.utils.AwayModeManager
-import devs.org.ultrafocus.utils.AwaySchedule
-import devs.org.ultrafocus.utils.AwayScheduleMath
 
 /** Away mode: phone paused except calls, SMS, WhatsApp, clock and your allowed apps. */
 class AwayModeActivity : AppCompatActivity() {
@@ -43,17 +39,12 @@ class AwayModeActivity : AppCompatActivity() {
     private lateinit var btnStart: MaterialButton
     private lateinit var btnExit: MaterialButton
     private lateinit var btnCancelExit: MaterialButton
-    private lateinit var btnSchedules: MaterialButton
     private lateinit var btnAllowed: MaterialButton
     private lateinit var btnEnd: MaterialButton
     private lateinit var btnDiag: MaterialButton
 
-    // Mon..Sun, with Calendar day-of-week numbers (Sun=1 ... Sat=7).
-    private val dayNames = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-    private val dayDows = intArrayOf(2, 3, 4, 5, 6, 7, 1)
 
     private var essentialText = ""
-    private var heartbeatOn = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +81,6 @@ class AwayModeActivity : AppCompatActivity() {
             refresh()
         }.also { root.addView(it) }
         btnEnd = button("End now (test build)") { confirmEnd() }.also { root.addView(it) }
-        btnSchedules = button("Schedules") { showSchedules() }.also { root.addView(it) }
         btnAllowed = button("Choose extra allowed apps") { chooseAllowedApps() }.also { root.addView(it) }
         btnDiag = button("Diagnostics") { showDiagnostics() }.also { root.addView(it) }
 
@@ -103,7 +93,6 @@ class AwayModeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         essentialText = buildInfoText()
-        heartbeatOn = isAccessibilityOn()
         handler.post(ticker)
     }
 
@@ -132,15 +121,9 @@ class AwayModeActivity : AppCompatActivity() {
             txtStatus.text = "Away mode is off"
             txtDetail.text = "Pick a timer and the phone is paused except calls, SMS, " +
                 "WhatsApp, the clock and the apps you allow."
-            if (!heartbeatOn && AwayModeManager.getSchedules(this).isNotEmpty()) {
-                txtDetail.text = txtDetail.text.toString() +
-                    "\n\nWarning: turn ON the UltraFocus accessibility service. It keeps " +
-                    "schedules reliable; without it they can start late or not at all."
-            }
         } else {
             txtStatus.text = "Away for ${fmt(s.endAt - now)}"
             val sb = StringBuilder()
-            if (s.source == "schedule") sb.append("Started by a schedule.\n")
             sb.append("Paused ${s.pausedCount} apps.")
             if (s.exitAt > 0L) sb.append("\nEmergency exit: ending in ${fmt(s.exitAt - now)}.")
             if (s.failed.isNotEmpty()) {
@@ -162,7 +145,6 @@ class AwayModeActivity : AppCompatActivity() {
         btnExit.visibleIf(s.active && !exitPending)
         btnCancelExit.visibleIf(exitPending)
         btnEnd.visibleIf(s.active && s.canEndNow)
-        btnSchedules.visibleIf(s.isDeviceOwner)
         // In the strict build the allowlist is frozen while Away is on (no mid-session loophole).
         btnAllowed.visibleIf(s.isDeviceOwner && (!s.active || s.isTestBuild))
     }
@@ -272,8 +254,8 @@ class AwayModeActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("Diagnostics")
             .setMessage(report)
-            .setPositiveButton("Run check now") { _, _ ->
-                AwayModeManager.forceScheduleCheck(this)
+            .setPositiveButton("Refresh") { _, _ ->
+                AwayModeManager.evaluate(this)
                 refresh()
                 showDiagnostics()
             }
@@ -305,160 +287,6 @@ class AwayModeActivity : AppCompatActivity() {
             }
             .setNegativeButton("Stay away", null)
             .show()
-    }
-
-    // ── Schedules ─────────────────────────────────────────────────────────
-
-    private fun showSchedules() {
-        val list = AwayModeManager.getSchedules(this)
-        val labels = (list.map { scheduleLabel(it) } + "+ Add schedule").toTypedArray()
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (list.isEmpty()) "No schedules yet" else "Schedules")
-            .setItems(labels) { _, which ->
-                if (which < list.size) scheduleOptions(list[which]) else addScheduleDays()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun scheduleOptions(sch: AwaySchedule) {
-        if (!AwayModeManager.canEditSchedules(this)) {
-            toast("Locked while Away mode is running")
-            return
-        }
-        val test = AwayModeManager.canEndNow(this) // true only in the test build
-        if (test) {
-            val toggle = if (sch.enabled) "Turn off" else "Turn on"
-            MaterialAlertDialogBuilder(this)
-                .setTitle(scheduleLabel(sch))
-                .setItems(arrayOf(toggle, "Delete")) { _, which ->
-                    if (which == 0) AwayModeManager.setScheduleEnabled(this, sch.id, !sch.enabled)
-                    else AwayModeManager.removeSchedule(this, sch.id)
-                    showSchedules()
-                }
-                .setNegativeButton("Back") { _, _ -> showSchedules() }
-                .show()
-        } else if (sch.removeAt > 0L) {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(scheduleLabel(sch))
-                .setItems(arrayOf("Keep it (cancel deletion)")) { _, _ ->
-                    AwayModeManager.cancelScheduleRemoval(this, sch.id)
-                    showSchedules()
-                }
-                .setNegativeButton("Back") { _, _ -> showSchedules() }
-                .show()
-        } else {
-            MaterialAlertDialogBuilder(this)
-                .setTitle(scheduleLabel(sch))
-                .setItems(arrayOf("Delete (takes 24 h to apply)")) { _, _ ->
-                    AwayModeManager.removeSchedule(this, sch.id)
-                    toast("It keeps running for 24 h, then is deleted")
-                    showSchedules()
-                }
-                .setNegativeButton("Back") { _, _ -> showSchedules() }
-                .show()
-        }
-    }
-
-    private fun addScheduleDays() {
-        if (!AwayModeManager.canEditSchedules(this)) {
-            toast("Locked while Away mode is running")
-            return
-        }
-        // Default: Mon to Fri.
-        val checked = BooleanArray(7) { it < 5 }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Which days?")
-            .setMultiChoiceItems(dayNames, checked) { _, which, isChecked -> checked[which] = isChecked }
-            .setPositiveButton("Next") { _, _ ->
-                var mask = 0
-                for (i in 0 until 7) if (checked[i]) mask = mask or (1 shl (dayDows[i] - 1))
-                if (mask == 0) toast("Pick at least one day") else addScheduleTime(mask)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun addScheduleTime(mask: Int) {
-        TimePickerDialog(this, { _, hour, minute -> addScheduleDuration(mask, hour * 60 + minute) }, 9, 0, true)
-            .show()
-    }
-
-    private fun addScheduleDuration(mask: Int, startMin: Int) {
-        val t = AwayModeManager.timing(this)
-        val maxMin = (t.maxMs / 60_000L).toInt()
-        val options = listOf(30, 60, 120, 180, 240, 360, 480, 720).filter { it <= maxMin }
-        val labels = options.map { presetLabel(it) }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
-            .setTitle("For how long?")
-            .setItems(labels) { _, which ->
-                if (AwayModeManager.addSchedule(this, mask, startMin, options[which])) {
-                    toast("Schedule added")
-                    offerStartIfInsideWindow()
-                } else {
-                    toast("Couldn't add schedule")
-                    showSchedules()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    /** A schedule only starts at its start time, so if you add one mid-window, ask first. */
-    private fun offerStartIfInsideWindow() {
-        val now = System.currentTimeMillis()
-        val newest = AwayModeManager.getSchedules(this).lastOrNull()
-        val occ = newest?.let { AwayScheduleMath.occurrenceContaining(it, now) }
-        if (newest == null || occ == null || AwayModeManager.status(this).active) {
-            showSchedules()
-            return
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("It's already inside that window")
-            .setMessage(
-                "Schedules start at their start time. Start Away mode now for the remaining " +
-                    "${fmt(occ[1] - now)}?"
-            )
-            .setPositiveButton("Start now") { _, _ ->
-                if (!AwayModeManager.startFromSchedule(this, newest.id)) toast("Couldn't start")
-                refresh()
-            }
-            .setNegativeButton("Not now") { _, _ -> showSchedules() }
-            .show()
-    }
-
-    private fun isAccessibilityOn(): Boolean {
-        val enabled = Settings.Secure.getString(
-            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabled.contains(packageName, ignoreCase = true)
-    }
-
-    private fun scheduleLabel(s: AwaySchedule): String {
-        val h = s.startMin / 60
-        val m = s.startMin % 60
-        val time = "%02d:%02d".format(h, m)
-        val state = when {
-            s.removeAt > 0L -> " (deleting in ${fmt(s.removeAt - System.currentTimeMillis())})"
-            !s.enabled -> " (off)"
-            else -> ""
-        }
-        val next = if (s.enabled && s.removeAt == 0L) {
-            AwayScheduleMath.nextStartAfter(s, System.currentTimeMillis())?.let {
-                "\nnext start: " + java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.getDefault()).format(it)
-            } ?: ""
-        } else ""
-        return daysText(s.daysMask) + " " + time + " for " + presetLabel(s.durMin) + state + next
-    }
-
-    private fun daysText(mask: Int): String {
-        val monFri = (2..6).fold(0) { a, d -> a or (1 shl (d - 1)) }
-        val all = 0x7F
-        if (mask == all) return "Every day"
-        if (mask == monFri) return "Mon-Fri"
-        val parts = ArrayList<String>()
-        for (i in 0 until 7) if ((mask and (1 shl (dayDows[i] - 1))) != 0) parts.add(dayNames[i])
-        return parts.joinToString(", ")
     }
 
     // ── Small helpers ─────────────────────────────────────────────────────

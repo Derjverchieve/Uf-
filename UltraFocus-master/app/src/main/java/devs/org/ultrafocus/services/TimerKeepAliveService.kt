@@ -17,8 +17,8 @@ import devs.org.ultrafocus.utils.TimerKeepAlive
 
 /**
  * Always-on (foreground) clock watcher for the timed Device Owner features. Every 5 s it
- * re-evaluates Install Guard and Away mode (including starting due schedules). Stops itself
- * when nothing needs it (no schedules, Away off, Install Guard off).
+ * re-evaluates Install Guard and Away mode. Stops itself
+ * when nothing needs it (Away off, Install Guard off).
  */
 class TimerKeepAliveService : Service() {
 
@@ -92,7 +92,7 @@ class TimerKeepAliveService : Service() {
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
             .setContentTitle("UltraFocus timers are armed")
-            .setContentText("Schedules, Away mode and Install Guard")
+            .setContentText("Away mode and Install Guard")
             .setContentIntent(open)
             .setOngoing(true)
             .build()

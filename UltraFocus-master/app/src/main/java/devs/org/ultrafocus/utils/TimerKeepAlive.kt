@@ -6,8 +6,8 @@ import devs.org.ultrafocus.services.TimerKeepAliveService
 
 /**
  * Decides when the always-on timer service is needed and starts it. It does NOT depend on the
- * accessibility service or on alarms (ROMs cancel/delay those), so schedules, Away mode and
- * Install Guard windows fire on time. Safe to call as often as you like.
+ * accessibility service or on alarms (ROMs cancel/delay those), so Away mode ending and Install
+ * Guard windows happen on time. Safe to call as often as you like.
  */
 object TimerKeepAlive {
 
@@ -16,9 +16,7 @@ object TimerKeepAlive {
 
     /** Anything that needs a clock watcher right now? */
     fun isNeeded(ctx: Context): Boolean =
-        AwayModeManager.isActive(ctx) ||
-            InstallGuardManager.isEnabled(ctx) ||
-            AwayModeManager.hasEnabledSchedules(ctx)
+        AwayModeManager.isActive(ctx) || InstallGuardManager.isEnabled(ctx)
 
     @Synchronized
     fun ensure(context: Context) {
