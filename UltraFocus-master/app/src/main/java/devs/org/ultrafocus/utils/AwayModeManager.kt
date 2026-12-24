@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.provider.Telephony
@@ -71,13 +72,16 @@ object AwayModeManager {
     private const val MIN = 60_000L
     private const val HOUR = 60 * MIN
 
-    private val TEST_TIMING = Timing(1 * MIN, 48 * HOUR, listOf(2, 5, 30, 60))
-    private val STRICT_TIMING = Timing(5 * MIN, 48 * HOUR, listOf(30, 60, 120, 240, 480, 720, 1440, 2880))
+    private val TEST_TIMING = Timing(1 * MIN, 72 * HOUR, listOf(2, 5, 30, 60))
+    private val STRICT_TIMING = Timing(5 * MIN, 72 * HOUR, listOf(30, 60, 120, 240, 480, 720, 1440, 2880, 4320))
 
     private const val PREFS = "ultrafocus_away_mode"
     private const val KEY_ACTIVE = "active"
     private const val KEY_START_AT = "start_at"
     private const val KEY_END_AT = "end_at"
+    private const val KEY_DURATION = "duration"
+    private const val KEY_SERVED = "served"
+    private const val KEY_LAST_ELAPSED = "last_elapsed"
     private const val KEY_EXTRA_ALLOWED = "extra_allowed"
     private const val KEY_SUSPENDED = "suspended"
     private const val KEY_FAILED = "failed"
@@ -168,7 +172,9 @@ object AwayModeManager {
         if (!p.getBoolean(KEY_ACTIVE, false)) {
             // Not active: make sure nothing is left suspended (once per process).
             if (!cleanedThisProcess && InstallGuardManager.isDeviceOwner(ctx)) {
+                DoProtection.sync(ctx)
                 if (releaseAll(ctx)) cleanedThisProcess = true
+                else scheduleNext(ctx, now, now + MIN, 0L)
             }
             return false
         }
@@ -176,8 +182,23 @@ object AwayModeManager {
         val t = timing(ctx)
         var endAt = p.getLong(KEY_END_AT, 0L)
         if (endAt <= 0L) endAt = now // corrupted -> end immediately
-        if (endAt - now > t.maxMs) { // clock tampering / corrupted prefs: clamp
-            endAt = now + t.maxMs
+
+        // Second timer that ignores the wall clock. It can only under-count (phone off),
+        // so it never ends a session early, but it stops a clock rollback extending it.
+        val elapsed = SystemClock.elapsedRealtime()
+        val last = p.getLong(KEY_LAST_ELAPSED, elapsed)
+        val delta = if (elapsed >= last) elapsed - last else elapsed // smaller = rebooted
+        val served = p.getLong(KEY_SERVED, 0L) + delta
+        if (!p.contains(KEY_LAST_ELAPSED) || elapsed < last || delta >= 30_000L) {
+            p.edit().putLong(KEY_SERVED, served).putLong(KEY_LAST_ELAPSED, elapsed).commit()
+        }
+        val duration = p.getLong(KEY_DURATION, endAt - p.getLong(KEY_START_AT, 0L))
+            .coerceIn(0L, t.maxMs)
+        val remaining = duration - served
+        if (remaining <= 0L) {
+            endAt = now
+        } else if (endAt > now + remaining + 5_000L) {
+            endAt = now + remaining
             p.edit().putLong(KEY_END_AT, endAt).commit()
         }
         if (now >= endAt) {
@@ -219,6 +240,9 @@ object AwayModeManager {
             .putBoolean(KEY_ACTIVE, true)
             .putLong(KEY_START_AT, now)
             .putLong(KEY_END_AT, endAt)
+            .putLong(KEY_DURATION, endAt - now)
+            .putLong(KEY_SERVED, 0L)
+            .putLong(KEY_LAST_ELAPSED, SystemClock.elapsedRealtime())
             .remove(KEY_EXIT_AT)
             .commit()
         lastApplyAt = 0L
@@ -388,6 +412,9 @@ object AwayModeManager {
             .putBoolean(KEY_ACTIVE, false)
             .remove(KEY_START_AT)
             .remove(KEY_END_AT)
+            .remove(KEY_DURATION)
+            .remove(KEY_SERVED)
+            .remove(KEY_LAST_ELAPSED)
             .remove(KEY_EXIT_AT)
             .putInt(KEY_PAUSED_COUNT, 0)
             .commit()
@@ -405,9 +432,10 @@ object AwayModeManager {
             cleanedThisProcess = releaseAll(ctx)
         } catch (_: Exception) {
         }
-        p.edit().remove(KEY_SUSPENDED).remove(KEY_FAILED).commit()
+        if (cleanedThisProcess) p.edit().remove(KEY_SUSPENDED).remove(KEY_FAILED).commit()
         try { cancelNotification(ctx) } catch (_: Exception) { }
         try { cancelAlarm(ctx) } catch (_: Exception) { }
+        if (!cleanedThisProcess) scheduleNext(ctx, now, now + MIN, 0L)
         try { DoProtection.sync(ctx) } catch (_: Exception) { }
     }
 
