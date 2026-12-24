@@ -18,6 +18,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import devs.org.ultrafocus.R
 import devs.org.ultrafocus.utils.AwayModeManager
 
 /** Away mode: phone paused except calls, SMS, WhatsApp, clock and your allowed apps. */
@@ -45,6 +46,7 @@ class AwayModeActivity : AppCompatActivity() {
 
 
     private var essentialText = ""
+    private lateinit var sky: SunriseView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,32 +64,62 @@ class AwayModeActivity : AppCompatActivity() {
             insets
         }
 
-        root.addView(label("Away Mode", 24f, bold = true))
-        txtBadge = label("", 13f).also { root.addView(it) }
-        txtStatus = label("", 20f, bold = true).also {
-            it.setPadding(0, dp(20), 0, dp(4))
+        root.addView(label("Away mode", 32f, bold = true))
+        txtBadge = label("", 13f).also {
+            it.setTextColor(getColor(R.color.text_secondary))
             root.addView(it)
         }
-        txtDetail = label("", 15f).also { root.addView(it) }
-        txtStats = label("", 14f).also {
-            it.setPadding(0, dp(12), 0, 0)
+
+        val hero = card()
+        sky = SunriseView(this)
+        hero.addView(sky, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
+        txtStatus = label("", 30f, bold = true).also {
+            it.gravity = android.view.Gravity.CENTER
+            it.setPadding(0, dp(12), 0, dp(6))
+            hero.addView(it)
+        }
+        txtDetail = label("", 15f).also {
+            it.gravity = android.view.Gravity.CENTER
+            it.setTextColor(getColor(R.color.text_secondary))
+            hero.addView(it)
+        }
+        root.addView(hero)
+
+        txtStats = label("", 15f, bold = true).also {
+            it.gravity = android.view.Gravity.CENTER
+            it.setTextColor(getColor(R.color.soft_block_amber))
+            it.setPadding(0, dp(16), 0, dp(4))
             root.addView(it)
         }
 
         btnStart = button("Start Away mode") { chooseDuration() }.also { root.addView(it) }
-        btnExit = button("Emergency exit") { confirmExit() }.also { root.addView(it) }
+        btnExit = button("Emergency exit", quiet = true) { confirmExit() }.also { root.addView(it) }
         btnCancelExit = button("Cancel emergency exit") {
             AwayModeManager.cancelEmergencyExit(this)
             refresh()
         }.also { root.addView(it) }
-        btnEnd = button("End now (test build)") { confirmEnd() }.also { root.addView(it) }
-        btnAllowed = button("Choose extra allowed apps") { chooseAllowedApps() }.also { root.addView(it) }
-        btnDiag = button("Diagnostics") { showDiagnostics() }.also { root.addView(it) }
+        btnEnd = button("End now (test build)", quiet = true) { confirmEnd() }.also { root.addView(it) }
+        btnAllowed = button("Choose extra allowed apps", quiet = true) { chooseAllowedApps() }.also { root.addView(it) }
+        btnDiag = button("Diagnostics", quiet = true) { showDiagnostics() }.also { root.addView(it) }
 
+        val info = card()
         txtInfo = label("", 13f).also {
-            it.setPadding(0, dp(20), 0, 0)
-            root.addView(it)
+            it.setTextColor(getColor(R.color.text_secondary))
+            info.addView(it)
         }
+        root.addView(info)
+    }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(getColor(R.color.surface))
+            cornerRadius = dp(28).toFloat()
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(18) }
     }
 
     override fun onResume() {
@@ -132,6 +164,10 @@ class AwayModeActivity : AppCompatActivity() {
             }
             txtDetail.text = sb.toString()
         }
+
+        val start = AwayModeManager.startedAt(this)
+        sky.progress = if (s.active && s.endAt > start)
+            ((now - start).toFloat() / (s.endAt - start)).coerceIn(0f, 1f) else null
 
         val st = AwayModeManager.stats(this)
         txtStats.text = "Today ${fmtMin(st.todayMin)}  |  Last 7 days ${fmtMin(st.weekMin)}  |  " +
@@ -307,7 +343,11 @@ class AwayModeActivity : AppCompatActivity() {
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
 
-    private fun button(text: String, onClick: () -> Unit) = MaterialButton(this).apply {
+    private fun button(text: String, quiet: Boolean = false, onClick: () -> Unit) = MaterialButton(
+        this, null,
+        if (quiet) com.google.android.material.R.attr.materialButtonOutlinedStyle
+        else com.google.android.material.R.attr.materialButtonStyle
+    ).apply {
         this.text = text
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,

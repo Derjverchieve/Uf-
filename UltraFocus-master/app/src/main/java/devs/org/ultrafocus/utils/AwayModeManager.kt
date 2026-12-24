@@ -134,6 +134,8 @@ object AwayModeManager {
 
     fun isActive(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ACTIVE, false)
 
+    fun startedAt(ctx: Context): Long = prefs(ctx).getLong(KEY_START_AT, 0L)
+
     fun canEndNow(ctx: Context): Boolean = InstallGuardManager.isTestBuild(ctx)
 
     /** How long an emergency exit waits before it ends the session (short in the test build). */

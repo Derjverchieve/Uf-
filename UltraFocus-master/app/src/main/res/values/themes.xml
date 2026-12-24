@@ -3,7 +3,8 @@
     <style name="Base.Theme.UltraFocus" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryVariant">@color/primary_dark</item>
-        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorOnPrimary">@color/colorOnPrimary</item>
+        <item name="materialButtonStyle">@style/Widget.UltraFocus.Button</item>
         <item name="colorSecondary">@color/colorSecondary</item>
         <item name="colorOnSecondary">@color/black</item>
         <item name="android:colorBackground">@color/background</item>
@@ -16,5 +17,10 @@
     </style>
 
     <style name="Theme.UltraFocus" parent="Base.Theme.UltraFocus" />
+
+    <style name="Widget.UltraFocus.Button" parent="Widget.Material3.Button">
+        <item name="cornerRadius">18dp</item>
+        <item name="android:minHeight">56dp</item>
+    </style>
 
 </resources>

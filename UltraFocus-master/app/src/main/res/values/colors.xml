@@ -7,41 +7,41 @@
 
     <!-- ── Background surfaces ───────────────────────────────────────────── -->
     <!-- Deep navy — warmer than pure #121212, easier on the eyes -->
-    <color name="background">#0D1117</color>
+    <color name="background">#14112B</color>
     <!-- Cards sit one step above background -->
-    <color name="surface">#161B22</color>
+    <color name="surface">#211C42</color>
     <!-- Slightly lighter for nested/variant cards -->
-    <color name="surface_variant">#1C2128</color>
+    <color name="surface_variant">#2C2556</color>
     <!-- Subtle 1dp card border so cards have definition without elevation shadow -->
-    <color name="card_stroke">#30363D</color>
+    <color name="card_stroke">#443A7A</color>
 
     <!-- ── Brand ──────────────────────────────────────────────────────────── -->
-    <color name="primary">#2F81F7</color>          <!-- GitHub-style blue -->
+    <color name="primary">#FF8A65</color>          <!-- GitHub-style blue -->
     <!-- Alias kept for legacy drawables (e.g. selected_indicator.xml) -->
-    <color name="accent">#2F81F7</color>
-    <color name="primary_dark">#1A6DD4</color>
-    <color name="colorPrimary">#2F81F7</color>
-    <color name="colorPrimaryVariant">#1A6DD4</color>
-    <color name="colorOnPrimary">#FFFFFF</color>
-    <color name="colorSecondary">#58A6FF</color>
+    <color name="accent">#FF8A65</color>
+    <color name="primary_dark">#E8694A</color>
+    <color name="colorPrimary">#FF8A65</color>
+    <color name="colorPrimaryVariant">#E8694A</color>
+    <color name="colorOnPrimary">#2A0E05</color>
+    <color name="colorSecondary">#4FE0B0</color>
     <color name="colorOnSecondary">#000000</color>
 
     <!-- ── Typography ────────────────────────────────────────────────────── -->
-    <color name="text_primary">#E6EDF3</color>     <!-- Off-white — less harsh than pure white -->
-    <color name="text_secondary">#8B949E</color>   <!-- Muted grey for subtitles -->
-    <color name="text_hint">#484F58</color>        <!-- Placeholder / disabled text -->
+    <color name="text_primary">#F6F3FF</color>     <!-- Off-white — less harsh than pure white -->
+    <color name="text_secondary">#B7AFDD</color>   <!-- Muted grey for subtitles -->
+    <color name="text_hint">#746BA6</color>        <!-- Placeholder / disabled text -->
 
     <!-- ── Semantic ──────────────────────────────────────────────────────── -->
-    <color name="orange">#F0883E</color>            <!-- Blocked screen title -->
+    <color name="orange">#FFA24C</color>            <!-- Blocked screen title -->
     <color name="gray">#8B949E</color>
 
     <!-- Soft block amber — shield icon tint when soft block is active -->
-    <color name="soft_block_amber">#E3B341</color>
+    <color name="soft_block_amber">#FFD166</color>
 
     <!-- Strict mode lock red -->
-    <color name="locked_red">#F85149</color>
+    <color name="locked_red">#FF5D73</color>
 
     <!-- Success / unlocked green -->
-    <color name="unlocked_green">#3FB950</color>
+    <color name="unlocked_green">#4FE0B0</color>
 
 </resources>
