@@ -329,6 +329,7 @@ class AwayModeActivity : AppCompatActivity() {
 
     private fun presetLabel(min: Int): String = when {
         min < 60 -> "$min min"
+        min >= 1440 && min % 1440 == 0 -> if (min == 1440) "1 day" else "${min / 1440} days"
         min % 60 == 0 -> "${min / 60} h"
         else -> "${min / 60} h ${min % 60} min"
     }

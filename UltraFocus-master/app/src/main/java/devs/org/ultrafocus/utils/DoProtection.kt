@@ -14,7 +14,7 @@ import devs.org.ultrafocus.services.DeviceAdmin
  *
  *  - App installs blocked: while Install Guard is locked, and (strict build) during Away mode.
  *  - STRICT BUILD ONLY, while a timed lock is holding: USB debugging / adb is switched off
- *    (DISALLOW_DEBUGGING_FEATURES). Every lock is time-bounded (Away max 72 h, Install Guard
+ *    (DISALLOW_DEBUGGING_FEATURES). Every lock is time-bounded (Away max 10 days, Install Guard
  *    window or 7-day failsafe), the restriction lifts with it, and you re-enable USB debugging
  *    in Developer options afterwards. The test build NEVER touches this: adb is your way out.
  *  - Date/time locked and auto time/time zone forced on, while anything is active.

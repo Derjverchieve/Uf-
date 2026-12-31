@@ -72,8 +72,8 @@ object AwayModeManager {
     private const val MIN = 60_000L
     private const val HOUR = 60 * MIN
 
-    private val TEST_TIMING = Timing(1 * MIN, 72 * HOUR, listOf(2, 5, 30, 60))
-    private val STRICT_TIMING = Timing(5 * MIN, 72 * HOUR, listOf(30, 60, 120, 240, 480, 720, 1440, 2880, 4320))
+    private val TEST_TIMING = Timing(1 * MIN, 240 * HOUR, listOf(2, 5, 30, 60))
+    private val STRICT_TIMING = Timing(5 * MIN, 240 * HOUR, listOf(30, 60, 120, 240, 480, 720, 1440, 2880, 4320, 7200, 10080, 14400))
 
     private const val PREFS = "ultrafocus_away_mode"
     private const val KEY_ACTIVE = "active"

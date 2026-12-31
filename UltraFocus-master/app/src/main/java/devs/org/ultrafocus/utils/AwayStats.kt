@@ -44,7 +44,7 @@ object AwayStatsMath {
         return cal.timeInMillis
     }
 
-    /** Minutes of [e] that fall inside [from, to). Sessions can now run up to 72 h. */
+    /** Minutes of [e] that fall inside [from, to). Sessions can now run up to 10 days. */
     private fun overlapMin(e: AwaySession, from: Long, to: Long): Int {
         val a = maxOf(e.start, from)
         val b = minOf(e.end, to)
